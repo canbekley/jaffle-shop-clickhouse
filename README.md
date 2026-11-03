@@ -105,17 +105,13 @@ You can skip the dbt Cloud steps above and run the project on your machine with 
 
 #### Installing dbt
 
-Create a local Python environment and activate it:
+Dependencies are installed with [uv](https://docs.astral.sh/uv/).
+Create a local Python environment, activate it, and install the locked dependencies (dbt-core, dbt-clickhouse and MetricFlow):
 
 ```bash
-python -m venv .venv
+uv venv .venv --python 3.13
 source .venv/bin/activate
-```
-
-Install dbt and dbt-clickhouse locally:
-
-```bash
-pip install dbt-core dbt-clickhouse
+uv pip install -r requirements.txt
 ```
 
 Install dbt-dependencies:
@@ -292,22 +288,21 @@ You'll need to be working on the command line for this option. If you're more co
 2. [Add a profile for your warehouse connection in this file](https://docs.getdbt.com/docs/core/connect-data-platform/connection-profiles#connecting-to-your-warehouse-using-the-command-line) and add this configuration to your `dbt_project.yml` file as a top-level key called `profile` e.g. `profile: my-profile-name`.
 
 > [!IMPORTANT]
-> If you do decide to use `task` there is a super-task (`task load`) that will do all of the below steps for you. Just run `task load YEARS=[integer of years to generate] DB=[name of warehouse]` e.g. `task YEARS=4 DB=bigquery` or `task YEARS=7 DB=redshift` etc to perform all the commands necessary to generate and seed the data once your `profiles.yml` file is set up.
+> If you do decide to use `task` there is a super-task (`task load`) that will do all of the below steps for you. Just run `task load YEARS=[integer of years to generate]` e.g. `task load YEARS=4` to perform all the commands necessary to generate and seed the data once your `profiles.yml` file is set up.
 
-3. Create a new virtual environment in your project (I like to call mine `.venv`) and activate it, then install the project's dependencies in it. This will install the `jafgen` tool which you can use to generate the larger datasets. Then install `dbt-core` and your warehouse's adapter. We install dbt Core temporarily because by connecting directly to your warehouse, it can upload larger file sizes than the dbt Cloud server[^1]. You can do this manually or with `task`:
+3. Create a new virtual environment in your project (I like to call mine `.venv`) and activate it, then install the project's dependencies in it. This will install the `jafgen` tool which you can use to generate the larger datasets, along with dbt-core and dbt-clickhouse. Connecting directly to your warehouse with dbt Core can upload larger file sizes than the dbt Cloud server[^1]. You can do this manually or with `task`:
 
 ```bash
-python3 -m venv .venv
+uv venv .venv --python 3.13
 source .venv/bin/activate
-python3 -m pip install -r requirements.txt
-python3 -m pip install dbt-core dbt-[your warehouse adapter] # e.g. dbt-bigquery
+uv pip install -r requirements.txt
 ```
 
 **OR**
 
 ```bash
 task venv
-task install DB=[name of warehouse] # e.g. task install DB=bigquery
+task install
 ```
 
 > [!NOTE]
@@ -331,11 +326,10 @@ task gen YEARS=6
 task seed
 ```
 
-6. Remove the `jaffle-data` folder, then uninstall the temporary dbt Core installation. Again, this was to allow you to seed the large data files, you don't need it for the rest of the project which will use the dbt Cloud CLI. You can then delete your `profiles.yml` file and the configuration in your `dbt_project.yml` file. You should also delete the `jaffle-data` path from the `seeds:` config in your `dbt_project.yml`.
+6. Remove the `jaffle-data` folder. You should also delete the `jaffle-data` path from the `seeds:` config in your `dbt_project.yml`.
 
 ```bash
 rm -rf seeds/jaffle-data
-python3 -m pip uninstall dbt-core dbt-[your warehouse adapter] # e.g. dbt-bigquery
 ```
 
 **OR**
