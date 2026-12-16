@@ -23,12 +23,23 @@ seeds:
       raw_stores:
         +column_types:
           opened_at: "{{ 'DateTime64(3)' if target.type == 'clickhouse' else 'timestamp' }}"
+    # Loaded as text, so the models control each engine's types.
+    metricflow_edge_cases:
+      raw_mf_edge_events:
+        +column_types:
+          event_at_text: "{{ 'String' if target.type == 'clickhouse' else 'varchar' }}"
+          amount_text: "{{ 'String' if target.type == 'clickhouse' else 'varchar' }}"
+          amount_nullable_text: "{{ 'Nullable(String)' if target.type == 'clickhouse' else 'varchar' }}"
 
 models:
   jaffle_shop:
     staging:
       +materialized: view
     marts:
+      +materialized: table
+    metricflow_edge_cases:
+      +materialized: table
+    metricflow:
       +materialized: table
 
 flags:

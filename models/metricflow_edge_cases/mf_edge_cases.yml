@@ -1,0 +1,37 @@
+models:
+  - name: mf_edge_events
+    description: Events exercising ClickHouse edge cases of MetricFlow v2.
+    columns:
+      - name: id
+      - name: category
+      - name: event_date
+      - name: event_at
+      - name: amount
+      - name: amount_nullable
+    calculations:
+      - name: event_count
+        expr: COUNT(*)
+      - name: total_amount
+        expr: SUM(amount)
+      - name: max_amount
+        expr: MAX(amount)
+      - name: avg_amount
+        expr: AVG(amount)
+      - name: total_amount_nullable
+        expr: SUM(amount_nullable)
+      - name: median_amount
+        expr: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)
+      - name: median_amount_discrete
+        expr: PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY amount)
+
+  - name: mf_edge_versions
+    description: Row versions of a ReplacingMergeTree on ClickHouse.
+    columns:
+      - name: id
+      - name: version
+      - name: value
+    calculations:
+      - name: version_count
+        expr: COUNT(*)
+      - name: total_value
+        expr: SUM(value)
