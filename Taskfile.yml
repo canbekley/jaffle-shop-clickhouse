@@ -4,18 +4,15 @@ silent: true
 
 vars:
   YEARS: 6
-  DB: bigquery
 
 tasks:
   venv:
     cmds:
-      - python3 -m venv .venv
+      - uv venv .venv --python 3.13
 
   install:
     cmds:
-      - source .venv/bin/activate && python3 -m pip install --upgrade pip --progress-bar off > /dev/null
-      - source .venv/bin/activate && python3 -m pip install -r requirements.txt --progress-bar off > /dev/null
-      - source .venv/bin/activate && python3 -m pip install dbt-core dbt-{{.DB}} > /dev/null
+      - uv pip install -r requirements.txt > /dev/null
 
   gen:
     cmds:
@@ -29,7 +26,6 @@ tasks:
   clean:
     cmds:
       - rm -rf jaffle-data
-      - source .venv/bin/activate && python3 -m pip uninstall dbt-core dbt-{{.DB}} -y
 
   load:
     cmds:
@@ -38,3 +34,12 @@ tasks:
       - task: gen
       - task: seed
       - task: clean
+
+  mf-compare:
+    cmds:
+      - source .venv/bin/activate && dbt seed --quiet --target dev --full-refresh --vars '{"load_source_data": true}'
+      - source .venv/bin/activate && dbt build --quiet --target dev
+      - source .venv/bin/activate && dbt seed --quiet --target duckdb --full-refresh --vars '{"load_source_data": true}'
+      - source .venv/bin/activate && dbt build --quiet --target duckdb
+      - source .venv/bin/activate && dbt run-operation --quiet create_readonly_user
+      - source .venv/bin/activate && python scripts/compare_engines.py

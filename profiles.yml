@@ -12,7 +12,19 @@ default:
       keepalives_idle: 0
       search_path: default
       sslmode: disable
-    # Reference engine for cross-checking MetricFlow results (scripts/compare_engines.py).
+    # The targets below cross-check MetricFlow results (scripts/compare_engines.py).
+    # ClickHouse with join_use_nulls, which MetricFlow's outer joins need to read NULL keys.
+    dev_join_use_nulls:
+      type: clickhouse
+      schema: jaffle_shop
+      host: localhost
+      port: 8123
+      user: default
+      password: ""
+      sslmode: disable
+      custom_settings:
+        join_use_nulls: 1
+    # The reference engine.
     duckdb:
       type: duckdb
       path: jaffle_shop.duckdb

@@ -105,17 +105,13 @@ You can skip the dbt Cloud steps above and run the project on your machine with 
 
 #### Installing dbt
 
-Create a local Python environment and activate it:
+Dependencies are installed with [uv](https://docs.astral.sh/uv/).
+Create a local Python environment, activate it, and install the locked dependencies (dbt-core, dbt-clickhouse and MetricFlow v2):
 
 ```bash
-python -m venv .venv
+uv venv .venv --python 3.13
 source .venv/bin/activate
-```
-
-Install dbt and dbt-clickhouse locally:
-
-```bash
-pip install dbt-core dbt-clickhouse
+uv pip install -r requirements.txt
 ```
 
 Install dbt-dependencies:
@@ -132,7 +128,7 @@ Start a local ClickHouse cluster locally by using docker:
 ./clickhouse-docker/start_ch_cluster.sh
 ```
 
-Rename `profiles-local.yml` to `profiles.yml`. It should work without more changes.
+`profiles.yml` targets this cluster, so it should work without changes.
 
 And test dbt can connect to ch:
 
@@ -183,6 +179,22 @@ dbt seed --full-refresh --vars '{"load_source_data": true}'
 Once your development platform of choice and dependencies are set up, use the following steps to get the project ready for whatever you'd like to do with it.
 
 1. Run a `dbt build` to build the project.
+
+### 🧮 Validating MetricFlow v2
+
+MetricFlow v2 (`dbt-metricflow-sql`) is experimental, and its ClickHouse support unvalidated.
+It converts the project's v1 semantic models and metrics into the `legacy` namespace as `dbt parse` runs, and compiles MetricFlow SQL with its bundled sidecar, e.g.:
+
+```bash
+dbtsl query --local "SELECT DATE_TRUNC('month', metric_time) AS month, AGG(revenue) FROM legacy.metrics GROUP BY ALL"
+```
+
+`scripts/compare_engines.py` runs the same queries, the models in `models/metricflow`, and the edge cases in `models/metricflow_edge_cases` on ClickHouse and a local DuckDB target, and reports where the results differ.
+To seed and build both targets, then compare them, run:
+
+```bash
+task mf-compare
+```
 
 ### 🏁 Checkpoint
 
