@@ -1,0 +1,86 @@
+models:
+  - name: mf_customer_pauses
+    description: Customers' subscription pauses, an SCD Type 2 history.
+    columns:
+      - name: customer_id
+      - name: paused_at
+      - name: resumed_at
+      - name: reason
+
+# MetricFlow v2's own semantics, for metric shapes MetricFlow v1 can't express. Written as dbt
+# v2's nightly reads them, `knowledge` and datasets' deprecated `key`: it rejects `semantics` and
+# drops `primary_key`, the names MetricFlow's docs give. dbt v1's plugin reads both spellings.
+knowledge:
+  datasets:
+    - name: native_calendar
+      source: ref('metricflow_time_spine')
+      key: [date_day]
+      calculations:
+        - name: month
+          expr: DATE_TRUNC('month', date_day)
+
+    - name: native_pauses
+      source: ref('mf_customer_pauses')
+      # One pause per customer at any moment: the one `:as_of` falls in.
+      key:
+        - customer_id
+        - on: ":as_of >= paused_at AND (resumed_at IS NULL OR :as_of < resumed_at)"
+
+    - name: native_orders
+      source: ref('orders')
+      key: [order_id]
+      relationships:
+        - name: ordered_on
+          target: native_calendar
+          key: [{ name: date_day, expr: CAST(ordered_at AS DATE) }]
+          always_matches: true
+        # The customer's pause when the order was placed, if any.
+        - name: pause_at_order
+          target: native_pauses
+          key:
+            - { name: customer_id, expr: customer_id }
+            - { name: as_of, expr: ordered_at }
+      calculations:
+        - name: orders
+          expr: COUNT(*)
+        - name: revenue
+          expr: SUM(order_total)
+        - name: latest_order_at
+          expr: MAX(ordered_at)
+        # Thresholds per entity: customers with at least 3 orders in the period.
+        - name: customers_with_3_orders
+          expr: SUM(CASE WHEN AGG(orders) >= 3 THEN 1 ELSE 0 END PER (customer_id))
+        # Withholding values: the share of large orders, NULL below 30 orders.
+        - name: large_order_share
+          expr: >-
+            CASE WHEN COUNT(*) >= 30
+            THEN CAST(COUNT(*) FILTER (WHERE order_total >= 20) AS DOUBLE) / COUNT(*) END
+        # An entity against itself across periods: customers ordering in a month and the one
+        # before, out of those ordering in the month before.
+        - name: retained_customers
+          expr: >-
+            SUM(
+              CASE WHEN AGG(orders) > 0 AND LAG(AGG(orders)) OVER (
+                PARTITION BY EXCLUDING ordered_on.month ORDER BY ordered_on.month
+              ) > 0 THEN 1 ELSE 0 END
+              PER (customer_id, ordered_on.month WITH FILL)
+            )
+        - name: prior_month_customers
+          expr: >-
+            SUM(
+              CASE WHEN LAG(AGG(orders)) OVER (
+                PARTITION BY EXCLUDING ordered_on.month ORDER BY ordered_on.month
+              ) > 0 THEN 1 ELSE 0 END
+              PER (customer_id, ordered_on.month WITH FILL)
+            )
+        # State as of each day: customers whose latest order up to the day was a large one,
+        # including days they didn't order.
+        - name: customers_last_order_large
+          expr: >-
+            SUM(
+              CASE WHEN LAST_VALUE(MAX_BY(order_total, ordered_at)) IGNORE NULLS OVER (
+                PARTITION BY EXCLUDING ordered_on.date_day ORDER BY ordered_on.date_day
+                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+              ) >= 20 THEN 1 ELSE 0 END
+              PER (customer_id, ordered_on.date_day WITH FILL)
+            )

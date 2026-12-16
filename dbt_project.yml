@@ -30,6 +30,11 @@ seeds:
           event_at_text: "{{ 'String' if target.type == 'clickhouse' else 'varchar' }}"
           amount_text: "{{ 'String' if target.type == 'clickhouse' else 'varchar' }}"
           amount_nullable_text: "{{ 'Nullable(String)' if target.type == 'clickhouse' else 'varchar' }}"
+    metricflow_native:
+      raw_mf_customer_pauses:
+        +column_types:
+          paused_at_text: "{{ 'String' if target.type == 'clickhouse' else 'varchar' }}"
+          resumed_at_text: "{{ 'Nullable(String)' if target.type == 'clickhouse' else 'varchar' }}"
 
 models:
   jaffle_shop:
@@ -41,9 +46,14 @@ models:
       +materialized: table
     metricflow:
       +materialized: table
+    metricflow_native:
+      +materialized: table
 
 flags:
   require_generic_test_arguments_property: true
+  # dbt v2 (Fusion): turn on MetricFlow v2, which dbt v1 gets from dbt-metricflow-sql.
+  beta_features:
+    metricflow_v2: true
 
 vars:
   # dbt-metricflow-sql: fail the parse if the legacy semantics can't be converted, and never
