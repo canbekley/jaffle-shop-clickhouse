@@ -5,18 +5,25 @@ defaults, with `join_use_nulls = 1`, and as a `readonly = 1` user. Queries run w
 `dbtsl query --local`, which compiles them with the project's own semantics and runs them through
 dbt's adapter. dbt-clickhouse can't connect as a readonly=1 user, as it sets settings such as
 `mutations_sync`, so that user's queries are compiled with `dbtsl explain --local` and run over
-ClickHouse's HTTP interface instead. They're
-written in Trino's dialect, as the hosted Semantic Layer's clients send them. The MetricFlow SQL
-models in `models/metricflow`, written in each warehouse's own dialect, are compared too.
+ClickHouse's HTTP interface instead. Queries are written in Trino's dialect, as the hosted
+Semantic Layer's clients send them. The MetricFlow SQL models in `models/metricflow`, written in
+each warehouse's own dialect, are compared too.
+
+A case with an oracle, plain SQL run on DuckDB directly, is compared with the oracle's rows
+instead of MetricFlow's on DuckDB, and the `duckdb` column checks MetricFlow's on DuckDB too.
+
+With `--dbt-v2 PATH`, ClickHouse's cases run with dbt v2 (Fusion) at PATH, `dbt sl2` instead of
+`dbtsl`, while DuckDB's still run with dbt v1, so differences point at dbt v2.
 
 Every target must be seeded and built first, and the readonly user created, see `task mf-compare`.
 
-Usage: python scripts/compare_engines.py [-k NAME_SUBSTRING] [--sql-dir DIR]
+Usage: python scripts/compare_engines.py [-k NAME_SUBSTRING] [--sql-dir DIR] [--dbt-v2 PATH]
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import math
 import os
@@ -32,6 +39,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+import duckdb  # dbt-duckdb's dependency
+
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 # The readonly=1 user of macros/create_readonly_user.sql, on the `dev` target's server.
 READONLY_USER = "mf_readonly"
@@ -46,6 +55,17 @@ class Engine:
     readonly_user: str | None = None
     # Parallel dbt processes. DuckDB allows only one read-write process per file.
     workers: int = 8
+    # dbt v2's executable, if the engine runs with it rather than with dbt v1 and `dbtsl`.
+    dbt_v2: str | None = None
+
+    def semantic_layer(self, command: str) -> list[str]:
+        """The command running a MetricFlow subcommand, e.g. `query`."""
+        if self.dbt_v2 is None:
+            return ["dbtsl", command]
+        return [self.dbt_v2, "sl2", command, "--quiet"]
+
+    def dbt(self) -> str:
+        return self.dbt_v2 or "dbt"
 
 
 REFERENCE = Engine("duckdb", workers=1)
@@ -73,6 +93,8 @@ class Case:
     sql: str
     # The output columns identifying a row; without them, rows are compared in order.
     keys: tuple[str, ...] = ()
+    # Plain DuckDB SQL whose rows are the expected answer, with the same column names.
+    oracle: str | None = None
 
 
 MONTH = "DATE_TRUNC('month', metric_time) AS month"
@@ -396,6 +418,107 @@ CASES = [
     ),
 ]
 
+# MetricFlow v2's own semantics (models/metricflow_native) for the metric shapes MetricFlow v1
+# can't express, with oracles: an entity against itself across periods.
+NATIVE_MONTHS = """
+with m as (select distinct customer_id, date_trunc('month', ordered_at) as month from orders)
+"""
+NATIVE_CASES = [
+    Case(
+        "native_retention",
+        "SELECT ordered_on.month AS month, AGG(retained_customers) AS retained,"
+        " AGG(prior_month_customers) AS prior, CAST(AGG(retained_customers) AS DOUBLE)"
+        " / NULLIF(AGG(prior_month_customers), 0) AS retention FROM native_orders GROUP BY ALL",
+        ("month",),
+        NATIVE_MONTHS
+        + """, months as (
+            select month, (select count(*) from m p where p.month = c.month - interval 1 month)
+              as prior
+            from (select distinct month from m) c
+        )
+        select months.month, count(p.customer_id) as retained, months.prior,
+          cast(count(p.customer_id) as double) / nullif(months.prior, 0) as retention
+        from months join m c on c.month = months.month
+        left join m p on p.customer_id = c.customer_id and p.month = c.month - interval 1 month
+        group by months.month, months.prior""",
+    ),
+    # Thresholds per entity before counting.
+    Case(
+        "native_threshold",
+        "SELECT ordered_on.month AS month, AGG(customers_with_3_orders) AS customers"
+        " FROM native_orders GROUP BY ALL",
+        ("month",),
+        """select month, sum(case when n >= 3 then 1 else 0 end) as customers from (
+          select customer_id, date_trunc('month', ordered_at) as month, count(*) as n
+          from orders group by all
+        ) group by all""",
+    ),
+    # Withholding values: a ratio that's NULL below 30 orders.
+    Case(
+        "native_suppressed_ratio",
+        "SELECT ordered_on.date_day AS day, location_id, AGG(orders) AS orders,"
+        " AGG(large_order_share) AS share FROM native_orders GROUP BY ALL",
+        ("day", "location_id"),
+        """select cast(ordered_at as date) as day, location_id, count(*) as orders,
+          case when count(*) >= 30
+            then count(*) filter (where order_total >= 20) / count(*) end as share
+        from orders group by all""",
+    ),
+    # State as of each day, carried forward over days without rows.
+    Case(
+        "native_carry_forward",
+        "SELECT ordered_on.date_day AS day, AGG(customers_last_order_large) AS customers"
+        " FROM native_orders GROUP BY ALL",
+        ("day",),
+        """with daily as (
+          select customer_id, cast(ordered_at as date) as day,
+            arg_max(order_total, ordered_at) as last_total
+          from orders group by all
+        ), days as (
+          select unnest(generate_series(min(day), max(day), interval 1 day))::date as day
+          from daily
+        ), grid as (
+          select c.customer_id, days.day from (
+            select customer_id, min(day) as first_day from daily group by all
+          ) c join days on days.day >= c.first_day
+        )
+        select day, sum(case when last_total >= 20 then 1 else 0 end) as customers from (
+          select grid.day, last_value(daily.last_total ignore nulls) over (
+            partition by grid.customer_id order by grid.day
+            rows between unbounded preceding and current row
+          ) as last_total
+          from grid left join daily using (customer_id, day)
+        ) group by all""",
+    ),
+    # State as of a moment, through an SCD Type 2 relationship.
+    Case(
+        "native_as_of",
+        "SELECT pause_at_order.reason AS pause_reason, AGG(orders) AS orders,"
+        " AGG(revenue) AS revenue FROM native_orders GROUP BY ALL",
+        ("pause_reason",),
+        """select p.reason as pause_reason, count(*) as orders, sum(o.order_total) as revenue
+        from orders o left join mf_customer_pauses p on p.customer_id = o.customer_id
+          and o.ordered_at >= p.paused_at and (p.resumed_at is null or o.ordered_at < p.resumed_at)
+        group by all""",
+    ),
+    # Data completeness: whether a month's data reaches its last day.
+    Case(
+        "native_completeness",
+        "SELECT ordered_on.month AS month, AGG(revenue) AS revenue, AGG(latest_order_at)"
+        " >= ordered_on.month + INTERVAL '1' MONTH - INTERVAL '1' DAY AS is_complete"
+        " FROM native_orders GROUP BY ALL",
+        ("month",),
+        """select month, revenue,
+          latest_order_at >= month + interval 1 month - interval 1 day as is_complete
+        from (
+          select date_trunc('month', ordered_at) as month, sum(order_total) as revenue,
+            max(ordered_at) as latest_order_at
+          from orders group by all
+        )""",
+    ),
+]
+CASES += NATIVE_CASES
+
 # MetricFlow SQL models, compared by their built tables: name -> keys.
 MODELS = {
     "mf_order_metrics": ("metric_time__day",),
@@ -457,13 +580,19 @@ def query(case: Case, engine: Engine, temp_dir: Path, sql_dir: Path | None) -> R
     if engine.readonly_user is not None:
         return query_as(case, engine, target_path)
     result = run(
-        ["dbtsl", "query", "--local", "--dialect", DIALECT, case.sql],
+        [*engine.semantic_layer("query"), "--local", "--dialect", DIALECT, case.sql],
         engine.target,
         target_path,
     )
     if sql_dir is not None:
         explain = run(
-            ["dbtsl", "explain", "--local", "--dialect", DIALECT, case.sql],
+            [
+                *engine.semantic_layer("explain"),
+                "--local",
+                "--dialect",
+                DIALECT,
+                case.sql,
+            ],
             engine.target,
             target_path,
         )
@@ -478,14 +607,20 @@ def query(case: Case, engine: Engine, temp_dir: Path, sql_dir: Path | None) -> R
 def query_as(case: Case, engine: Engine, target_path: Path) -> Result:
     """Compiles `case` for `engine`'s target, and runs it over HTTP as its readonly user."""
     explain = run(
-        ["dbtsl", "explain", "--local", "--dialect", DIALECT, case.sql],
+        [*engine.semantic_layer("explain"), "--local", "--dialect", DIALECT, case.sql],
         engine.target,
         target_path,
     )
     if explain.returncode != 0:
         return None, error_of(explain.stdout + explain.stderr)
+    # dbt v2 prints `Waiting for lease on ...` to stdout while another process holds its packages.
+    compiled = "\n".join(
+        line
+        for line in explain.stdout.splitlines()
+        if not line.startswith("Waiting for lease")
+    )
     # A FORMAT clause, as a readonly=1 user can't set `default_format`.
-    sql = explain.stdout.strip() + "\nFORMAT JSON"
+    sql = compiled.strip() + "\nFORMAT JSON"
     url = READONLY_URL + "?" + urllib.parse.urlencode({"user": engine.readonly_user})
     try:
         with urllib.request.urlopen(
@@ -503,13 +638,17 @@ def read_model(model: str, engine: Engine, temp_dir: Path) -> Result:
     if engine.readonly_user is not None:
         return None, SKIPPED
     command = [
-        "dbt", "show", "--quiet", "--output", "json", "--limit", "-1",
+        engine.dbt(), "show", "--quiet", "--output", "json", "--limit", "-1",
         "--inline", f"select * from {{{{ ref('{model}') }}}}",
     ]  # fmt: skip
     result = run(command, engine.target, temp_dir / f"{engine.target}-{model}")
     if result.returncode != 0:
         return None, error_of(result.stdout + result.stderr)
-    shown = json.loads(result.stdout[result.stdout.index("{") :])["show"]
+    # dbt v1 prints `{"show": [...]}`, dbt v2 the rows alone, e.g. `[{"a": 1}]`.
+    start = min(i for i in (result.stdout.find("{"), result.stdout.find("[")) if i >= 0)
+    shown, _ = json.JSONDecoder().raw_decode(result.stdout[start:])
+    if not isinstance(shown, list):
+        shown = shown["show"]
     return [
         {k: None if v is None else str(v) for k, v in row.items()} for row in shown
     ], None
@@ -526,8 +665,9 @@ def run_engine(
 
 
 def normalize(value: str | None) -> float | str | None:
-    if value in (None, "", "None", "nan", "NaN", "inf", "-inf"):
-        return None if value in (None, "", "None") else value.lower()
+    # An empty string isn't NULL, e.g. ClickHouse's default for a String a LEFT JOIN didn't match.
+    if value is None or value in ("nan", "NaN", "inf", "-inf"):
+        return None if value is None else value.lower()
     if value in ("True", "true"):
         return 1.0
     if value in ("False", "false"):
@@ -550,21 +690,25 @@ def equal(a: float | str | None, b: float | str | None) -> bool:
     return a == b
 
 
-def compare(keys: tuple[str, ...], actual: Rows, expected: Rows) -> list[str]:
-    """Differences between ClickHouse's (actual) and DuckDB's (expected) rows."""
+def compare(
+    keys: tuple[str, ...], actual: Rows, expected: Rows, labels: tuple[str, str]
+) -> list[str]:
+    """Differences between the actual and expected rows, named by `labels`."""
+    a_label, e_label = labels
     if actual and expected and list(actual[0]) != list(expected[0]):
-        return [f"columns: clickhouse={list(actual[0])} duckdb={list(expected[0])}"]
+        return [f"columns: {a_label}={list(actual[0])} {e_label}={list(expected[0])}"]
     a_rows = [{k: normalize(v) for k, v in row.items()} for row in actual]
     e_rows = [{k: normalize(v) for k, v in row.items()} for row in expected]
     if keys:
         a_map = {tuple(r[k] for k in keys): r for r in a_rows}
         e_map = {tuple(r[k] for k in keys): r for r in e_rows}
         diffs = [
-            f"{k}: only in clickhouse"
+            f"{k}: only in {a_label}"
             for k in sorted(a_map.keys() - e_map.keys(), key=str)
         ]
         diffs += [
-            f"{k}: only in duckdb" for k in sorted(e_map.keys() - a_map.keys(), key=str)
+            f"{k}: only in {e_label}"
+            for k in sorted(e_map.keys() - a_map.keys(), key=str)
         ]
         if diffs:
             return diffs
@@ -574,28 +718,54 @@ def compare(keys: tuple[str, ...], actual: Rows, expected: Rows) -> list[str]:
         ]
     else:
         if len(a_rows) != len(e_rows):
-            return [f"row count: clickhouse={len(a_rows)} duckdb={len(e_rows)}"]
+            return [f"row count: {a_label}={len(a_rows)} {e_label}={len(e_rows)}"]
         pairs = [(i, a, e) for i, (a, e) in enumerate(zip(a_rows, e_rows))]
     return [
-        f"{key} {column}: clickhouse={a[column]} duckdb={e[column]}"
+        f"{key} {column}: {a_label}={a[column]} {e_label}={e[column]}"
         for key, a, e in pairs
         for column in e
         if not equal(a[column], e[column])
     ]
 
 
+def run_oracles(cases: Sequence[Case]) -> dict[str, Result]:
+    """Each oracle's rows, on the `duckdb` target's file, read-only."""
+    results: dict[str, Result] = {}
+    with duckdb.connect(str(PROJECT_DIR / "jaffle_shop.duckdb"), read_only=True) as con:
+        con.sql("USE jaffle_shop.jaffle_shop")
+        for case in cases:
+            if case.oracle is None:
+                continue
+            try:
+                relation = con.sql(case.oracle)
+                rows = [
+                    dict(
+                        zip(
+                            relation.columns,
+                            (None if v is None else str(v) for v in row),
+                        )
+                    )
+                    for row in relation.fetchall()
+                ]
+                results[case.name] = (rows, None)
+            except duckdb.Error as error:
+                results[case.name] = (None, f"oracle: {error}")
+    return results
+
+
 def outcome(
-    keys: tuple[str, ...], actual: Result, expected: Result
+    keys: tuple[str, ...], actual: Result, expected: Result, labels: tuple[str, str]
 ) -> tuple[str, list[str]]:
-    """A case's status on one ClickHouse target, e.g. PASS, and what's behind it."""
+    """A case's status on one engine, e.g. PASS, and what's behind it."""
     (a_rows, a_error), (e_rows, e_error) = actual, expected
+    a_label, e_label = labels
     if a_error == SKIPPED:
         return "SKIP", []
     if e_error:
-        return "REF-ERROR", [f"duckdb: {e_error}", f"clickhouse: {a_error or 'ran'}"]
+        return "REF-ERROR", [f"{e_label}: {e_error}", f"{a_label}: {a_error or 'ran'}"]
     if a_error:
         return "ERROR", [a_error]
-    diffs = compare(keys, a_rows or [], e_rows or [])
+    diffs = compare(keys, a_rows or [], e_rows or [], labels)
     return ("DIFF", diffs) if diffs else ("PASS", [])
 
 
@@ -606,6 +776,9 @@ def main() -> None:
     parser.add_argument("-k", help="only run cases whose name contains this substring")
     parser.add_argument(
         "--sql-dir", type=Path, help="also write each case's compiled SQL here"
+    )
+    parser.add_argument(
+        "--dbt-v2", help="run ClickHouse's cases with this dbt v2 executable"
     )
     args = parser.parse_args()
     if args.sql_dir is not None:
@@ -625,7 +798,11 @@ def main() -> None:
         f"model:{m}": k for m, k in models.items()
     }
 
-    engines = {"duckdb": REFERENCE, **CLICKHOUSE}
+    clickhouse = {
+        column: dataclasses.replace(engine, dbt_v2=args.dbt_v2)
+        for column, engine in CLICKHOUSE.items()
+    }
+    engines = {"duckdb": REFERENCE, **clickhouse}
     with (
         tempfile.TemporaryDirectory() as temp_dir,
         ThreadPoolExecutor(len(engines)) as pool,
@@ -635,17 +812,26 @@ def main() -> None:
             for c, e in engines.items()
         }
         results = {column: future.result() for column, future in futures.items()}
+    # After the dbt processes, which keep DuckDB's file open for writing.
+    oracles = run_oracles(cases)
 
     width = max(len(name) for name in jobs)
-    print(f"{'case'.ljust(width)}  " + "  ".join(c.ljust(14) for c in CLICKHOUSE))
+    columns = [*clickhouse, "duckdb"]
+    print(f"{'case'.ljust(width)}  " + "  ".join(c.ljust(14) for c in columns))
     details = []
     passed = 0
     for name in jobs:
+        expected = oracles.get(name, results["duckdb"][name])
         statuses = []
-        for column in CLICKHOUSE:
-            status, notes = outcome(
-                keys[name], results[column][name], results["duckdb"][name]
+        for column in columns:
+            if column == "duckdb" and name not in oracles:
+                statuses.append("-")
+                continue
+            labels = (
+                "duckdb" if column == "duckdb" else "clickhouse",
+                "oracle" if name in oracles else "duckdb",
             )
+            status, notes = outcome(keys[name], results[column][name], expected, labels)
             statuses.append(status)
             if notes:
                 details.append((name, column, notes))
