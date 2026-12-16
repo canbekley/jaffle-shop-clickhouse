@@ -12,7 +12,7 @@ each warehouse's own dialect, are compared too.
 A case with an oracle, plain SQL run on DuckDB directly, is compared with the oracle's rows
 instead of MetricFlow's on DuckDB, and the `duckdb` column checks MetricFlow's on DuckDB too.
 
-With `--dbt-v2 PATH`, ClickHouse's cases run with dbt v2 (Fusion) at PATH, `dbt sl2` instead of
+With `--dbt-v2 PATH`, ClickHouse's cases run with dbt v2 at PATH, `dbt sl2` instead of
 `dbtsl`, while DuckDB's still run with dbt v1, so differences point at dbt v2.
 
 Every target must be seeded and built first, and the readonly user created, see `task mf-compare`.

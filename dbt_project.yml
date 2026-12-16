@@ -51,7 +51,7 @@ models:
 
 flags:
   require_generic_test_arguments_property: true
-  # dbt v2 (Fusion): turn on MetricFlow v2, which dbt v1 gets from dbt-metricflow-sql.
+  # dbt v2: turn on MetricFlow v2, which dbt v1 gets from dbt-metricflow-sql.
   beta_features:
     metricflow_v2: true
 

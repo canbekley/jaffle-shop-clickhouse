@@ -190,7 +190,7 @@ dbtsl query --local "SELECT DATE_TRUNC('month', metric_time) AS month, AGG(reven
 ```
 
 `scripts/compare_engines.py` runs the same queries, the models in `models/metricflow`, the edge cases in `models/metricflow_edge_cases`, and MetricFlow v2's own semantics in `models/metricflow_native` on ClickHouse and a local DuckDB target, and reports where the results differ.
-With `--dbt-v2 PATH`, it runs ClickHouse's queries with dbt v2 (Fusion) instead, whose `dbt sl2` is in nightly builds.
+With `--dbt-v2 PATH`, it runs ClickHouse's queries with dbt v2 instead, whose `dbt sl2` is in nightly builds.
 To seed and build both targets, then compare them, run:
 
 ```bash
