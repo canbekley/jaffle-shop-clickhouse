@@ -17,7 +17,12 @@ With `--dbt-v2 PATH`, ClickHouse's cases run with dbt v2 at PATH, `dbt sl2` inst
 
 Every target must be seeded and built first, and the readonly user created, see `task mf-compare`.
 
+With `--clickhouse-target cloud`, ClickHouse's cases run on the `cloud` and `cloud_join_use_nulls`
+targets instead of `dev` and `dev_join_use_nulls`, and without the readonly user, which only the local
+server has.
+
 Usage: python scripts/compare_engines.py [-k NAME_SUBSTRING] [--sql-dir DIR] [--dbt-v2 PATH]
+    [--clickhouse-target TARGET]
 """
 
 from __future__ import annotations
@@ -781,6 +786,11 @@ def main() -> None:
     parser.add_argument(
         "--dbt-v2", help="run ClickHouse's cases with this dbt v2 executable"
     )
+    parser.add_argument(
+        "--clickhouse-target",
+        default="dev",
+        help="the ClickHouse target, e.g. `cloud`; its join_use_nulls one is `<target>_join_use_nulls`",
+    )
     args = parser.parse_args()
     if args.sql_dir is not None:
         args.sql_dir.mkdir(parents=True, exist_ok=True)
@@ -799,9 +809,15 @@ def main() -> None:
         f"model:{m}": k for m, k in models.items()
     }
 
+    # CLICKHOUSE's targets are `dev`'s, e.g. `dev_join_use_nulls` becomes `cloud_join_use_nulls`.
     clickhouse = {
-        column: dataclasses.replace(engine, dbt_v2=args.dbt_v2)
+        column: dataclasses.replace(
+            engine,
+            target=args.clickhouse_target + engine.target.removeprefix("dev"),
+            dbt_v2=args.dbt_v2,
+        )
         for column, engine in CLICKHOUSE.items()
+        if engine.readonly_user is None or args.clickhouse_target == "dev"
     }
     engines = {"duckdb": REFERENCE, **clickhouse}
     with (
