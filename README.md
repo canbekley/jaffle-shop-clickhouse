@@ -196,6 +196,8 @@ To seed and build both targets, then compare them, run:
 task mf-compare
 ```
 
+`scripts/compare_versions.py` repeats the comparison on several versions of the local ClickHouse cluster, e.g. `python scripts/compare_versions.py 26.3 26.8 26.11`, once the `duckdb` target is built.
+
 ### 🏁 Checkpoint
 
 The following should now be done:
