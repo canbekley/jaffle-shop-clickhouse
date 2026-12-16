@@ -12,3 +12,8 @@ default:
       keepalives_idle: 0
       search_path: default
       sslmode: disable
+    # Reference engine for cross-checking MetricFlow results (scripts/compare_engines.py).
+    duckdb:
+      type: duckdb
+      path: jaffle_shop.duckdb
+      schema: jaffle_shop

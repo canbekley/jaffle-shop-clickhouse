@@ -54,6 +54,14 @@ models:
         type: simple
         agg: count_distinct
         expr: customer_id
+      - name: new_customers
+        description: Count of customers by first order date, zero-filled for days without new customers.
+        label: New Customers (Zero-Filled)
+        type: simple
+        agg: count_distinct
+        expr: customer_id
+        fill_nulls_with: 0
+        join_to_timespine: true
       - name: count_lifetime_orders
         description: Total count of orders per customer.
         label: Count Lifetime Orders
@@ -79,6 +87,18 @@ metrics:
     input_metrics:
       - name: count_lifetime_orders
       - name: lifetime_spend_pretax
+  - name: repeat_purchase_rate_30d
+    description: Share of new customers who place a second order within 30 days of their first.
+    label: Repeat Purchase Rate (30 Days)
+    type: conversion
+    entity: customer
+    calculation: conversion_rate
+    base_metric: customers
+    conversion_metric:
+      name: orders
+      filter: |
+        {{ Dimension('order_id__customer_order_number') }} > 1
+    window: 30 days
 
 saved_queries:
   - name: customer_order_metrics

@@ -14,7 +14,7 @@ renamed as (
         sku as product_id,
 
         ---------- text
-        name as product_name,
+        trim(name) as product_name,
         type as product_type,
         description as product_description,
 

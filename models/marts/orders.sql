@@ -46,11 +46,13 @@ compute_booleans as (
 
         order_items_summary.order_cost,
         order_items_summary.order_items_subtotal,
-        order_items_summary.count_food_items,
-        order_items_summary.count_drink_items,
-        order_items_summary.count_order_items,
-        order_items_summary.count_food_items > 0 as is_food_order,
-        order_items_summary.count_drink_items > 0 as is_drink_order
+        -- coalesce so orders without items get the same values on every engine
+        -- (ClickHouse fills unmatched join columns with type defaults rather than NULL)
+        coalesce(order_items_summary.count_food_items, 0) as count_food_items,
+        coalesce(order_items_summary.count_drink_items, 0) as count_drink_items,
+        coalesce(order_items_summary.count_order_items, 0) as count_order_items,
+        coalesce(order_items_summary.count_food_items, 0) > 0 as is_food_order,
+        coalesce(order_items_summary.count_drink_items, 0) > 0 as is_drink_order
 
     from orders
 

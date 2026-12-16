@@ -99,12 +99,36 @@ metrics:
       - name: order_cost
         alias: cost
 
+  - name: revenue_growth_since_month_start
+    description: Revenue compared to revenue on the first day of the month. Excludes tax.
+    type: derived
+    label: Revenue Growth Since Month Start
+    expr: current_revenue - revenue_month_start
+    input_metrics:
+      - name: revenue
+        alias: current_revenue
+      - name: revenue
+        offset_to_grain: month
+        alias: revenue_month_start
+
   # Cumulative metrics
   - name: cumulative_revenue
     description: The cumulative revenue for all orders.
     label: Cumulative Revenue (All Time)
     type: cumulative
     input_metric: revenue
+  - name: revenue_trailing_7d
+    description: Revenue over a trailing 7 day window.
+    label: Revenue (Trailing 7 Days)
+    type: cumulative
+    input_metric: revenue
+    window: 7 days
+  - name: revenue_mtd
+    description: Month-to-date revenue.
+    label: Revenue MTD
+    type: cumulative
+    input_metric: revenue
+    grain_to_date: month
 
 saved_queries:
   - name: revenue_metrics

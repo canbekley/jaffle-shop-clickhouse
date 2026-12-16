@@ -22,7 +22,7 @@ seeds:
       +enabled: "{{ var('load_source_data', false) }}"
       raw_stores:
         +column_types:
-          opened_at: DateTime64(3)
+          opened_at: "{{ 'DateTime64(3)' if target.type == 'clickhouse' else 'timestamp' }}"
 
 models:
   jaffle_shop:
@@ -33,3 +33,9 @@ models:
 
 flags:
   require_generic_test_arguments_property: true
+
+vars:
+  # dbt-metricflow-sql: fail the parse if the legacy semantics can't be converted, and never
+  # publish the bundle to a remote MetricFlow server.
+  metricflow_convert_legacy: true
+  metricflow_publish: false
