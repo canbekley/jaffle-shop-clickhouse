@@ -173,7 +173,8 @@ CASES = [
         ("week",),
     ),
     Case("cumulative_grain_to_date", metrics(f"{DAY}, AGG(revenue_mtd)"), ("day",)),
-    # v1's join_to_timespine and fill_nulls_with aren't converted; this is their v2 form.
+    # v1's join_to_timespine isn't converted, and dbt-core drops fill_nulls_with from the
+    # semantic manifest; this is their v2 form.
     Case(
         "fill_time_spine",
         metrics(
